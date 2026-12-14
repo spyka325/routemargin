@@ -1,3 +1,3 @@
 # RouteMargin
 
-Test version of a profit dashboard for pest control companies. Use made-up data only.
+Profit by customer, service and route for pest control companies. Early version, onboarding is manual.
