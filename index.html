@@ -47,8 +47,13 @@ button:focus-visible,input:focus-visible,select:focus-visible,tr:focus-visible{o
 .bars i{width:40%;max-width:16px;background:var(--blue);border-radius:2px 2px 0 0}.bars i+i{background:var(--good)}
 .chart{display:flex;gap:8px}.chart .bars{flex:1;min-width:0;background:linear-gradient(var(--line),var(--line)) 0 7px/100% 1px no-repeat,linear-gradient(var(--line),var(--line)) 0 79px/100% 1px no-repeat,linear-gradient(var(--line),var(--line)) 0 151px/100% 1px no-repeat}
 .axis{display:flex;flex-direction:column;justify-content:space-between;height:158px;font-size:11px;line-height:14px;color:var(--mute);text-align:right}
-.checks{list-style:decimal;padding-left:20px;margin:10px 0 0}.checks li{padding:10px 0;border-top:1px solid var(--line)}.checks li>div{display:inline-block;vertical-align:middle;width:calc(100% - 210px)}.checks li>span{display:inline-block;width:120px;text-align:right;font-weight:600;vertical-align:middle}.checks li>.btn{margin-left:12px;vertical-align:middle}
-@media(max-width:600px){.checks li>div{width:100%}.checks li>span{width:auto;margin-top:6px}}
+.checks{padding-left:22px;margin:10px 0 0}.checks li{padding:12px 0;border-top:1px solid var(--line)}.check{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.check>div{flex:1 1 260px}
+mark{background:#ffe58a;color:#1d2533;border-radius:4px;padding:0 4px;font-weight:600}
+.callout{border:2px solid #d9a900}.callout .btn{margin-top:8px}
+.scroll th:first-child,.scroll td:first-child{position:sticky;left:-16px;padding-left:16px;margin:0;background:var(--card);max-width:45vw}
+th.hl,td.hl{background:#ffd8333d;font-weight:600}tfoot td{font-weight:600;border-top:2px solid var(--line)}
+details summary{cursor:pointer}details input[type=number]{width:110px}
+@media print{:root,:root:not([data-theme="light"]){--bg:#fff;--card:#fff;--ink:#000;--mute:#444;--line:#ccc;color-scheme:light}nav,.noprint,.btn,.head .row{display:none!important}.app{display:block}main{padding:0;gap:10px}.card{break-inside:avoid}}
 .meter{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.meter i{display:block;height:100%;background:var(--blue)}
 .finding{border-left:4px solid var(--blue)}.finding.bad{border-left-color:var(--bad)}.finding.warn{border-left-color:var(--warn)}
 .app.gated{grid-template-columns:minmax(0,1fr)}.app.gated nav{display:none}
@@ -294,6 +299,141 @@ button:focus-visible,input:focus-visible,select:focus-visible,tr:focus-visible{o
   if (typeof module !== "undefined") module.exports = api; else root.RM = api;
 })(this);
 </script>
+<script>/* Turns what real exports look like into what the calculator reads. The formulas live in engine.js. */
+(function (root) {
+  "use strict";
+  const pad = n => String(n).padStart(2, "0");
+  const DATE_FIELDS = new Set(["date", "invoice_date", "service_start", "service_end", "effective_from"]);
+  const MONEY_FIELDS = new Set(["amount", "cost", "wage"]);
+  const MINUTE_FIELDS = new Set(["onsite_minutes", "drive_minutes", "paid_minutes"]);
+
+  // US order (month first) for slashed dates. A time after the date is dropped.
+  function date(s) {
+    let m = /^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2}|\d{4})(?:[ ,T]+\d{1,2}:\d\d(?::\d\d)?\s*(?:[ap]\.?m\.?)?)?$/i.exec(s);
+    if (m) {
+      const iso = `${m[3].length === 2 ? "20" + m[3] : m[3]}-${pad(m[1])}-${pad(m[2])}`;
+      return isDate(iso) ? iso : s; // leave impossible dates as typed, so the error shows what the file says
+    }
+    m = /^(\d{4}-\d\d-\d\d) +\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?\s*(?:[ap]\.?m\.?)?$/i.exec(s);
+    return m ? m[1] : s;
+  }
+  function money(s) {
+    const m = /^\((.*)\)$/.exec(s);
+    if (m) return "-" + m[1].replace(/[$,\s]/g, "");
+    return s.replace(/[$,\s]/g, "");
+  }
+  // whole minutes from "30", "30.5", "0:30", "1:05:00", "30 min"; hours if the column says hours
+  function minutes(s, header) {
+    let m = /^(\d+):([0-5]\d)(?::([0-5]\d))?$/.exec(s);
+    if (m) return String(Math.round(+m[1] * 60 + +m[2] + (+m[3] || 0) / 60));
+    m = /^(\d[\d,]*(?:\.\d+)?|\.\d+)\s*(min|mins|minutes|h|hr|hrs|hours)?$/i.exec(s);
+    if (!m) return s;
+    const unit = (m[2] || (/\b(hours?|hrs?)\b/i.test(header.replace(/_/g, " ")) ? "h" : "min")).toLowerCase();
+    return String(Math.round(parseFloat(m[1].replace(/,/g, "")) * (unit.startsWith("h") ? 60 : 1)));
+  }
+  function value(field, raw, header) {
+    const s = String(raw ?? "").trim();
+    if (s === "") return s;
+    if (DATE_FIELDS.has(field)) return date(s);
+    if (MONEY_FIELDS.has(field)) return money(s);
+    if (MINUTE_FIELDS.has(field)) return minutes(s, header || "");
+    if (field === "burden_pct") return s.replace(/\s*%$/, "");
+    if (field === "callback") {
+      const u = s.toUpperCase();
+      return ["Y", "YES", "TRUE", "1"].includes(u) ? "Y" : ["N", "NO", "FALSE", "0"].includes(u) ? "N" : u;
+    }
+    return s;
+  }
+  const isDate = s => /^\d{4}-\d\d-\d\d(T.*)?$/.test(s) && !isNaN(Date.parse(s.slice(0, 10))) && new Date(s.slice(0, 10) + "T00:00:00Z").toISOString().slice(0, 10) === s.slice(0, 10);
+  // plain reason a row cannot be read, or "" if each value looks right
+  function why(row, idField) {
+    const out = [];
+    for (const [f, v] of Object.entries(row)) {
+      const name = f.replace(/_/g, " ");
+      const blankOk = f === "onsite_minutes" || f === "drive_minutes";
+      if (idField === f && !v) out.push(`${name} is blank`);
+      else if (DATE_FIELDS.has(f) && !isDate(v)) out.push(v ? `${name} "${v}" is not a date` : `${name} is blank`);
+      else if ((MONEY_FIELDS.has(f) || f === "burden_pct") && !/^-?(\d+\.?\d*|\.\d+)$/.test(v)) out.push(v ? `${name} "${v}" is not a number` : `${name} is blank`);
+      else if (MINUTE_FIELDS.has(f) && !/^\d+$/.test(v) && !(blankOk && v === "")) out.push(v ? `${name} "${v}" is not a length of time` : `${name} is blank`);
+    }
+    if (row.service_start && row.service_end && row.service_end < row.service_start) out.push("service end is before service start");
+    return out.join(", ");
+  }
+
+  // ---- Excel (.xlsx): a zip of XML files ----
+  async function unzip(buffer) {
+    const b = new Uint8Array(buffer), v = new DataView(buffer), files = {};
+    let e = b.length - 22;
+    while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error("This is not an .xlsx file.");
+    let p = v.getUint32(e + 16, true), total = 0;
+    for (let n = v.getUint16(e + 10, true); n > 0; n--) {
+      const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nameLen = v.getUint16(p + 28, true);
+      total += v.getUint32(p + 24, true);
+      if (total > 80e6) throw new Error("This workbook is too large.");
+      const local = v.getUint32(p + 42, true), name = new TextDecoder().decode(b.subarray(p + 46, p + 46 + nameLen));
+      const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+      files[name] = { method, data: b.subarray(start, start + size) };
+      p += 46 + nameLen + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+    }
+    return async name => {
+      const f = files[name];
+      if (!f) return null;
+      const bytes = f.method === 0 ? f.data : new Uint8Array(await new Response(new Blob([f.data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+      return new DOMParser().parseFromString(new TextDecoder().decode(bytes), "application/xml");
+    };
+  }
+  const tags = (doc, name) => (doc ? Array.from(doc.getElementsByTagName(name)) : []);
+  const text = el => tags(el, "t").map(t => t.textContent).join("");
+  // returns [{name, rows}] with every cell as text
+  async function readXLSX(buffer) {
+    const file = await unzip(buffer);
+    const book = await file("xl/workbook.xml");
+    if (!book) throw new Error("This is not an .xlsx file.");
+    const epoch = tags(book, "workbookPr").some(x => ["1", "true"].includes(x.getAttribute("date1904"))) ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    const rels = new Map(tags(await file("xl/_rels/workbook.xml.rels"), "Relationship").map(r => [r.getAttribute("Id"), r.getAttribute("Target")]));
+    const shared = tags(await file("xl/sharedStrings.xml"), "si").map(text);
+    const styles = await file("xl/styles.xml");
+    const custom = new Map(tags(styles, "numFmt").map(f => [+f.getAttribute("numFmtId"), f.getAttribute("formatCode")]));
+    const xfs = tags(tags(styles, "cellXfs")[0], "xf").map(x => +x.getAttribute("numFmtId"));
+    const kind = id => {
+      if (id >= 14 && id <= 17) return "date"; if (id === 22) return "date";
+      if ((id >= 18 && id <= 21) || (id >= 45 && id <= 47)) return "time";
+      const code = (custom.get(id) || "").replace(/"[^"]*"|\[[^h\]]*\]|\\./g, "").toLowerCase();
+      return /[yd]/.test(code) ? "date" : /h.*m|m.*s/.test(code) ? "time" : "";
+    };
+    const sheets = [];
+    for (const s of tags(book, "sheet")) {
+      const target = rels.get(s.getAttribute("r:id")) || "";
+      const doc = await file(target.startsWith("/") ? target.slice(1) : "xl/" + target);
+      const rows = tags(doc, "row").map(r => {
+        const out = [];
+        let next = 0;
+        for (const c of tags(r, "c")) {
+          const ref = /^[A-Z]+/.exec(c.getAttribute("r") || "");
+          const col = ref ? [...ref[0]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1 : next;
+          next = col + 1;
+          const t = c.getAttribute("t"), node = tags(c, "v")[0];
+          let val = t === "inlineStr" ? text(c) : node ? node.textContent : "";
+          if (t === "s") val = shared[+val] ?? "";
+          else if (t === "b") val = val === "1" ? "Y" : "N";
+          else if (!t || t === "n") {
+            const k = val === "" ? "" : kind(xfs[+c.getAttribute("s") || 0] || 0), n = +val;
+            if (k === "date") val = new Date(epoch + Math.floor(n + 1e-7) * 864e5).toISOString().slice(0, 10);
+            else if (k === "time") { const m = Math.round(n * 1440); val = `${Math.floor(m / 60)}:${pad(m % 60)}`; }
+            else if (val !== "") val = String(Math.round(n * 1e6) / 1e6);
+          }
+          out[col] = val;
+        }
+        return Array.from(out, x => x ?? "");
+      }).filter(r => r.some(x => x !== ""));
+      if (rows.length) sheets.push({ name: s.getAttribute("name"), rows });
+    }
+    return sheets;
+  }
+  root.RMFiles = { value, why, readXLSX };
+})(window);
+</script>
 <script>const RM_CONFIG = {"url": "https://ssmklhyrkoqdwodsktkw.supabase.co", "key": "sb_publishable_CmRvmTUEfe7ftFIdfg1Xww_TQnzq16E"};
 /* Accounts and saved imports on Supabase. Only the hosted build sets RM_CONFIG.
    The publishable key is meant to be public; row level security protects the data. */
@@ -330,9 +470,24 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
 
   return {
     signedIn: () => !!session,
+    fromLink() {
+      const h = new URLSearchParams(location.hash.slice(1));
+      if (!h.get("access_token") && !h.get("error_description")) return {};
+      history.replaceState(null, "", location.pathname);
+      if (h.get("error_description")) return { error: h.get("error_description") + ". Ask for a new link." };
+      keep({ access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_in: Number(h.get("expires_in")) || 3600, user: {} });
+      return { type: h.get("type") };
+    },
+    recover: email => send("/auth/v1/recover?redirect_to=" + encodeURIComponent(location.origin), "POST", { email }),
+    setPassword: password => api("/auth/v1/user", "PUT", { password }),
+    acceptInvite: () => api("/rest/v1/rpc/accept_invite", "POST", {}),
+    team: () => api("/rest/v1/rpc/my_team", "POST", {}),
+    invite: email => api("/rest/v1/rpc/invite_member", "POST", { addr: email }),
+    cancelInvite: email => api("/rest/v1/rpc/cancel_invite", "POST", { addr: email }),
+    removeMember: id => api("/rest/v1/rpc/remove_member", "POST", { member: id }),
     email: () => (session && session.email) || "",
     async signIn(email, password) { keep(await send("/auth/v1/token?grant_type=password", "POST", { email, password })); },
-    async signUp(email, password) { keep(await send("/auth/v1/signup", "POST", { email, password })); return !!session; },
+    async signUp(email, password) { keep(await send("/auth/v1/signup?redirect_to=" + encodeURIComponent(location.origin), "POST", { email, password })); return !!session; },
     async signOut() { try { await api("/auth/v1/logout", "POST"); } catch (e) {} keep(null); },
     async company() { return (await api("/rest/v1/organizations?select=id,name"))[0] || null; },
     async createCompany(name) { await api("/rest/v1/rpc/create_organization", "POST", { org_name: name }); },
@@ -359,10 +514,10 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   // column name, then other headers that usually mean the same thing
   const FIELDS = {
     customers: { customer_id: ["customer id", "account id"], name: ["name", "customer name"], area_code: ["zip", "area code"], status: ["status"] },
-    visits: { visit_id: ["job id", "visit id", "work order"], customer_id: ["customer id", "account id"], service: ["service", "service type"], route: ["route"], tech_id: ["technician", "tech id"], date: ["completed", "date", "service date"], onsite_minutes: ["minutes on site", "onsite minutes"], drive_minutes: ["drive minutes", "travel minutes"], callback: ["callback", "re-service"] },
+    visits: { visit_id: ["job id", "visit id", "work order"], customer_id: ["customer id", "account id"], service: ["service", "service type"], route: ["route"], tech_id: ["technician", "tech id"], date: ["completed", "date", "service date"], onsite_minutes: ["minutes on site", "onsite minutes", "time on site", "duration"], drive_minutes: ["drive minutes", "travel minutes"], callback: ["callback", "re-service"] },
     invoices: { invoice_id: ["invoice id", "invoice number"], customer_id: ["customer id", "account id"], invoice_date: ["invoice date"], service_start: ["service from", "service start"], service_end: ["service to", "service end"], amount: ["amount", "total"] },
     labor_rates: { tech_id: ["technician", "tech id"], effective_from: ["effective", "effective from"], wage: ["hourly wage", "wage"], burden_pct: ["burden %", "burden pct"] },
-    timesheets: { tech_id: ["technician", "tech id"], date: ["date"], paid_minutes: ["paid minutes"] },
+    timesheets: { tech_id: ["technician", "tech id"], date: ["date"], paid_minutes: ["paid minutes", "paid hours", "hours"] },
     materials: { line_id: ["line id"], visit_id: ["job id", "visit id"], cost: ["cost"] },
     expenses: { expense_id: ["txn id", "expense id"], date: ["date"], category: ["category"], route: ["route"], amount: ["amount"] },
     books: { month: ["month"], account: ["account"], amount: ["amount"] }
@@ -370,7 +525,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   const LABEL = { customers: "Customers", visits: "Service visits", invoices: "Invoices and credits", labor_rates: "Pay rates", timesheets: "Time clock", materials: "Materials", expenses: "Vehicle and overhead expenses", books: "Monthly book totals", batch: "Several files" };
 
   const CLOUD = window.RMCloud || null;
-  let org = null, gate = null, gateError = "", busy = false;
+  let team = [], org = null, gate = null, gateError = "", busy = false;
   const DEMO = JSON.parse($("#demo").textContent);
   let store = { mode: "demo", company: "Demo Pest Co (made up)", tables: null, history: [], status: {} };
   try { const saved = JSON.parse(localStorage.getItem("rm1")); if (saved && saved.mode) store = saved; } catch (e) {}
@@ -384,17 +539,29 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     try { localStorage.setItem("rm1", JSON.stringify(small)); saveFailed = false; } catch (e) { saveFailed = true; }
   }
 
+  let focus = null, what = { burden: 100, drive: 100, overhead: 100 };
+  const WHAT = [["burden", "Pay cost for visits and driving"], ["drive", "Drive time"], ["overhead", "Overhead"]];
+  const changed = () => WHAT.some(([k]) => what[k] !== 100);
+  const calc = (a, b) => RM.calculate(parsed, a, b, what);
   let view = "overview", start = "", end = "", parsed, result, filter = "all", query = "", sortKey = "l2", sortDir = 1, open = null, pending = [], message = "";
 
   function canonical(table, csv, map) {
     return csv.rows.map(r => {
       const o = {};
-      for (const f of Object.keys(FIELDS[table])) o[f] = map[f] >= 0 ? (r[map[f]] ?? "").trim() : "";
-      if (table === "visits") o.callback = o.callback.toUpperCase();
+      for (const f of Object.keys(FIELDS[table])) o[f] = map[f] >= 0 ? RMFiles.value(f, r[map[f]], csv.headers[map[f]]) : "";
       if (table === "expenses") o.category = o.category.toLowerCase();
       if (table === "books") o.account = o.account.toLowerCase();
+      if (table === "labor_rates" && o.burden_pct === "") o.burden_pct = "0";
+      if (table === "invoices" && !o.service_start && !o.service_end && o.invoice_date) { o.service_start = o.service_end = o.invoice_date; o.no_service = "1"; }
       return o;
     });
+  }
+  // row numbers match the file, where row 1 is the headings
+  const reasons = (table, rows) => rows.map((r, i) => [table, RMFiles.why(r, RM.ID[table]), "row " + (i + 2)]).filter(x => x[1]);
+  function problems(p) {
+    const rows = canonical(p.table, p.csv, p.map), check = RM.parse({ [p.table]: rows });
+    const other = check.issues.filter(i => i[0] === p.table && i[1] !== "unreadable row rejected");
+    return { rows, good: (check.data[p.table] || []).length, list: [...reasons(p.table, rows), ...other] };
   }
   function readCSV(text) {
     const rows = []; let row = [], cell = "", q = false;
@@ -416,7 +583,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     [f, headers.findIndex(h => [f, ...names].map(plain).includes(plain(h)))]));
   function guessTable(file, headers) {
     const byName = { pay_rates: "labor_rates", timeclock: "timesheets", ledger: "books" };
-    const stem = file.toLowerCase().replace(/\.csv$/, "");
+    const stem = file.toLowerCase().replace(/\.csv$/, "").trim().replace(/\s+/g, "_");
     if (FIELDS[stem] || byName[stem]) return byName[stem] || stem;
     const score = t => Object.values(guessMap(t, headers)).filter(i => i >= 0).length / Object.keys(FIELDS[t]).length;
     return Object.keys(FIELDS).sort((a, b) => score(b) - score(a))[0];
@@ -438,7 +605,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     parsed = RM.parse(store.tables);
     const [lo, hi] = dates();
     if (resetPeriod && lo) { start = lo.slice(0, 4) === hi.slice(0, 4) ? hi.slice(0, 4) + "-01-01" : lo; end = lo.slice(0, 4) === hi.slice(0, 4) ? hi.slice(0, 4) + "-12-31" : hi; }
-    result = start ? RM.calculate(parsed, start, end) : null;
+    result = start ? calc(start, end) : null;
   }
   const names = () => new Map((parsed.data.customers || []).map(c => [c.customer_id, c.name || c.customer_id]));
   const list = () => Object.entries(result.customers).map(([id, c]) => Object.assign({ id, name: names().get(id) }, c));
@@ -472,7 +639,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       const first = `${y}-${String(m).padStart(2, "0")}-01`;
       if (first > end) break;
       const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
-      const t = totals(RM.calculate(parsed, first < start ? start : first, last > end ? end : last));
+      const t = totals(calc(first < start ? start : first, last > end ? end : last));
       out.push({ label: new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en-US", { month: "short", timeZone: "UTC" }), ...t });
       if (++m > 12) { m = 1; y++; }
     }
@@ -488,14 +655,14 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     const tile = (label, value, note) => `<div class="card tile"><span class="muted">${label}</span><b class="${value.startsWith("-") ? "neg" : ""}">${value}</b><span class="muted">${note}</span></div>`;
     const costs = [["On-site labor", t.onsite], ["Drive labor", t.drive], ["Materials", t.materials], ["Vehicle", t.vehicle], ["Overhead", t.overhead]];
     const big = Math.max(1, ...costs.map(c => c[1]));
-    return header("Overview", `${esc(store.company)}. Contribution figures, not net profit.`) + toCheck() + `
+    return header("Overview", `${esc(store.company)}. Contribution figures, not net profit.`) + toCheck() + assumptions() + `
       <div class="tiles">
         ${tile("Revenue", usd(t.revenue), `${t.all} customers, ${result.visits.length} visits`)}
         ${tile("Level 1: after labor and materials", usd(t.l1), t.fullRevenue ? `${(100 * t.l1 / t.fullRevenue).toFixed(1)}% margin` : "")}
         ${tile("Level 2: after driving too", usd(t.l2), t.fullRevenue ? `${(100 * t.l2 / t.fullRevenue).toFixed(1)}% margin` : "")}
         ${tile("Accounts below zero", String(losing.length), "at level 2")}
       </div>
-      <div class="muted">Level figures cover ${t.full} of ${t.all} customers. The other ${t.all - t.full} are missing minutes or pay rates.</div>
+      <div class="muted">Level figures cover ${t.full} of ${t.all} customers. The other ${t.all - t.full} are missing minutes or pay rates.${undated() ? ` ${undated()} invoices had no service dates and count on the invoice date.` : ""}</div>
       <div class="two">
         <div class="card"><h2>Month by month</h2><div class="muted">Blue is revenue, green is level 2</div>
           <div class="chart"><div class="axis">${[top, top / 2, 0].map(v => `<span>${short(v)}</span>`).join("")}</div><div class="bars">${ms.map(m => `<div title="${m.label}: revenue ${usd(m.revenue)}, level 2 ${usd(m.l2)}"><div class="pair"><i style="height:${100 * Math.max(0, m.revenue) / top}%"></i><i style="height:${100 * Math.max(0, m.l2) / top}%"></i></div>${m.label}</div>`).join("")}</div></div></div>
@@ -504,11 +671,27 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       <div class="card"><h2>Look at these first</h2>${customerTable(losing.sort((a, b) => a.l2 - b.l2).slice(0, 5), false) }</div>`;
   }
 
+  function assumptions() {
+    return `<details class="card" id="whatif" ${changed() ? "open" : ""}><summary><b>Try your own assumptions</b></summary><p class="muted">100% means exactly what your files say. Changes are a what-if and are not saved.</p>
+      <div class="row">${WHAT.map(([k, n]) => `<label>${n} %<br><input type="number" id="as-${k}" data-what="${k}" min="1" max="300" step="5" value="${what[k]}"></label>`).join("")}<button class="btn quiet" id="resetWhat">Reset</button></div><p class="muted">Unexplained paid time stays at your recorded pay rates.</p></details>`;
+  }
+  const undated = () => Object.values(result.customers).reduce((n, c) => n + c.invoices.filter(i => i.no_service).length, 0);
+  function summary() {
+    const t = totals(result), losing = list().filter(c => c.l2 !== null && c.l2 < 0).sort((a, b) => a.l2 - b.l2);
+    const gaps = [t.all - t.full ? `${t.all - t.full} customers are missing minutes or pay rates and are left out of the level figures.` : "", undated() ? `${undated()} invoices had no service dates and count on the invoice date.` : ""].filter(Boolean);
+    return header("Summary", `${esc(store.company)}, ${start} to ${end}. Contribution figures, not net profit.`) + `<div class="row noprint"><button class="btn" id="print">Print or save as PDF</button></div>
+      <div class="card"><table><tbody><tr><td>Revenue (all ${t.all} customers)</td><td>${usd(t.revenue)}</td></tr><tr><td>Level 1: after on-site labor and materials</td><td>${usd(t.l1)}</td></tr><tr><td>Level 2: after driving and vehicle cost</td><td>${usd(t.l2)}</td></tr><tr><td>Level 3: after an equal share of overhead</td><td>${usd(t.l3)}</td></tr></tbody></table><div class="muted">Level figures cover ${t.full} customers.</div></div>
+      ${toCheck(false)}
+      <div class="card"><h2>${losing.length ? "Accounts below zero after driving" : "No accounts are below zero after driving"}</h2>${losing.length ? `<table><thead><tr><th>Customer</th><th>Revenue</th><th>Level 2</th></tr></thead><tbody>${losing.slice(0, 15).map(c => `<tr><td>${esc(c.name)}</td><td>${usd(c.revenue)}</td><td>${money(c.l2)}</td></tr>`).join("")}</tbody></table>${losing.length > 15 ? `<div class="muted">The 15 lowest of ${losing.length}.</div>` : ""}` : ""}</div>
+      ${gaps.length ? `<div class="card"><h2>Gaps in the data</h2>${gaps.map(g => `<p>${g}</p>`).join("")}</div>` : ""}`;
+  }
+
   function customerTable(rows, sortable) {
+    const mark = sortable && (focus === "losing" || focus === "missing") ? k => (k === "l2" ? ' class="hl"' : "") : () => "";
     if (!rows.length) return `<p class="muted">No accounts match.</p>`;
     const cols = [["name", "Customer"], ["revenue", "Revenue"], ["l1", "Level 1"], ["l2", "Level 2"], ["l3", "Level 3"], ["margin_pct", "L1 margin"]];
-    return `<div class="scroll"><table><thead><tr>${cols.map(([k, n]) => `<th>${sortable ? `<button data-sort="${k}">${n}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</button>` : n}</th>`).join("")}</tr></thead><tbody>
-      ${rows.map(c => `<tr data-id="${esc(c.id)}" tabindex="0"><td>${esc(c.name)}</td><td>${money(c.revenue)}</td><td>${money(c.l1)}</td><td>${money(c.l2)}</td><td>${money(c.l3)}</td><td>${c.margin_pct === null ? "n/a" : c.margin_pct.toFixed(1) + "%"}</td></tr>`).join("")}</tbody></table></div>`;
+    return `<div class="scroll"><table><thead><tr>${cols.map(([k, n]) => `<th${mark(k)}>${sortable ? `<button data-sort="${k}">${n}${sortKey === k ? (sortDir > 0 ? " ▲" : " ▼") : ""}</button>` : n}</th>`).join("")}</tr></thead><tbody>
+      ${rows.map(c => `<tr data-id="${esc(c.id)}" tabindex="0"><td>${esc(c.name)}</td><td>${money(c.revenue)}</td><td>${money(c.l1)}</td><td${mark("l2")}>${money(c.l2)}</td><td>${money(c.l3)}</td><td>${c.margin_pct === null ? "n/a" : c.margin_pct.toFixed(1) + "%"}</td></tr>`).join("")}</tbody>${sortable && focus === "losing" ? `<tfoot><tr><td>Total below zero</td><td></td><td></td><td class="hl">${money(sum(rows.map(c => c.l2)))}</td><td></td><td></td></tr></tfoot>` : ""}</table></div>`;
   }
   function filtered() {
     return list().filter(c => (filter === "all" || (filter === "losing" && c.l2 !== null && c.l2 < 0) || (filter === "incomplete" && c.l2 === null)) && c.name.toLowerCase().includes(query.toLowerCase()))
@@ -580,8 +763,8 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
 
   function labor() {
     return header("Labor", "Paid time compared with time recorded on visits. This is not a performance rating: the gap can be shop time, training or unrecorded work.") + `
-      <div class="row"><button class="btn quiet" data-export="labor">Export CSV</button></div><div class="card scroll"><table><thead><tr><th>Technician</th><th>Visits</th><th>Paid hours</th><th>Visit and drive hours</th><th>Unexplained hours</th><th>Unexplained cost</th></tr></thead><tbody>
-      ${Object.entries(result.techs).sort().map(([n, t]) => `<tr><td>${esc(n)}</td><td>${t.visits}</td><td>${hrs(t.paid)}</td><td>${hrs(t.visit)}</td><td>${hrs(t.idle)}</td><td>${usd(t.idleCost)}</td></tr>`).join("")}</tbody></table></div>
+      <div class="row"><button class="btn quiet" data-export="labor">Export CSV</button></div><div class="card scroll"><table><thead><tr><th>Technician</th><th>Visits</th><th>Paid hours</th><th>Visit and drive hours</th><th${hl("idle")}>Unexplained hours</th><th${hl("idle")}>Unexplained cost</th></tr></thead><tbody>
+      ${Object.entries(result.techs).sort().map(([n, t]) => `<tr><td>${esc(n)}</td><td>${t.visits}</td><td>${hrs(t.paid)}</td><td>${hrs(t.visit)}</td><td${hl("idle")}>${hrs(t.idle)}</td><td${hl("idle")}>${usd(t.idleCost)}</td></tr>`).join("")}</tbody><tfoot><tr><td>Total</td><td></td><td></td><td></td><td${hl("idle")}>${hrs(result.unexplained_minutes)}</td><td${hl("idle")}>${usd(result.unexplained_cost)}</td></tr></tfoot></table></div>
       <div class="muted">${result.undetermined_days} technician days could not be compared because minutes or rates are missing.</div>`;
   }
 
@@ -590,40 +773,54 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     const rows = callbackVisits(), who = names();
     return header("Callback visits", "Every visit marked as a callback in this period. Select a row to open the customer.") + `
       <div class="row"><button class="btn quiet" data-view="findings">Back to findings</button><button class="btn quiet" data-export="callbacks">Export CSV</button></div>
-      <div class="card scroll"><table><thead><tr><th>Customer</th><th>Date</th><th>Service</th><th>Route</th><th>Technician</th><th>Labor and materials</th></tr></thead><tbody>
-      ${rows.map(v => `<tr data-id="${esc(v.customer_id)}" tabindex="0"><td>${esc(who.get(v.customer_id) || v.customer_id)}</td><td>${v.date}</td><td>${esc(v.service)}</td><td>${esc(v.route)}</td><td>${esc(v.tech_id)}</td><td>${usd(visitCost(v))}</td></tr>`).join("")}</tbody></table></div>`;
+      <div class="card scroll"><table><thead><tr><th>Customer</th><th>Date</th><th>Service</th><th>Route</th><th>Technician</th><th${hl("callbacks")}>Cost of the visit</th></tr></thead><tbody>
+      ${rows.map(v => `<tr data-id="${esc(v.customer_id)}" tabindex="0"><td>${esc(who.get(v.customer_id) || v.customer_id)}</td><td>${v.date}</td><td>${esc(v.service)}</td><td>${esc(v.route)}</td><td>${esc(v.tech_id)}</td><td${hl("callbacks")}>${usd(visitCost(v))}</td></tr>`).join("")}</tbody><tfoot><tr><td>Total</td><td></td><td></td><td></td><td></td><td${hl("callbacks")}>${usd(result.callback_cost)}</td></tr></tfoot></table></div>`;
   }
   const visitCost = v => (v.onsite === null || v.drive === null ? null : v.onsite + v.drive + v.materials);
   function findingList() {
     const l = list(), losing = l.filter(c => c.l2 !== null && c.l2 < 0), keep = losing.filter(c => c.revenue > c.removable_high);
     const missing = l.filter(c => c.l2 === null).length, off = result.reconciliation.filter(r => !r.within_1pct), out = [];
-    if (losing.length) out.push({ id: "losing", tone: "warn", go: "losing", amount: -sum(losing.map(c => c.l2)), title: `Check price and routing on ${losing.length} account${losing.length === 1 ? "" : "s"}`, body: `Once driving is counted they are ${usd(-sum(losing.map(c => c.l2)))} below zero in total. For ${keep.length === losing.length ? "all" : keep.length} of them, revenue is still above the most you could save by dropping them.`, next: "Check recorded drive times, then price and route placement. Do not drop accounts from this figure alone." });
-    if (result.callbacks) out.push({ id: "callbacks", go: "callbacks", tone: "warn", amount: result.callback_cost, title: `${result.callbacks} visits are marked as callbacks`, body: `Their labor and materials total ${usd(result.callback_cost)}.${result.callback_unknown ? ` ${result.callback_unknown} visits have no marking either way.` : ""}`, next: "Look for repeat reasons by service and customer." });
-    if (result.unexplained_minutes > 0) out.push({ id: "idle", tone: "warn", amount: result.unexplained_cost, go: "labor", title: `${hrs(result.unexplained_minutes)} paid hours have no visit behind them`, body: `At loaded pay rates that is ${usd(result.unexplained_cost)}.`, next: "Ask what this time usually is before treating it as waste." });
-    if (off.length) out.push({ id: "books", tone: "warn", amount: sum(off.map(r => Math.abs(r.difference))), title: `${off.length} monthly totals do not match the books`, body: off.map(r => `${r.month} ${r.account}: ${usd(r.difference)} against books`).join("; ") + ".", next: "Find the cause with the bookkeeper before relying on that month." });
-    if (missing) out.push({ id: "missing", tone: "", go: "incomplete", title: `${missing} accounts cannot be fully calculated`, body: "A visit is missing minutes or a technician has no pay rate.", next: "Fill the gaps in the source system and import again." });
+    if (losing.length) out.push({ id: "losing", tone: "warn", go: "customers", explain: "is how far these accounts are below zero after driving, added together.", column: "Level 2", amount: -sum(losing.map(c => c.l2)), title: `Check price and routing on ${losing.length} account${losing.length === 1 ? "" : "s"}`, body: `Once driving is counted they are ${usd(-sum(losing.map(c => c.l2)))} below zero in total. For ${keep.length === losing.length ? "all" : keep.length} of them, revenue is still above the most you could save by dropping them.`, next: "Check recorded drive times, then price and route placement. Do not drop accounts from this figure alone." });
+    if (result.callbacks) out.push({ id: "callbacks", go: "callbacks", explain: "is the labor, driving and materials spent on these return visits.", column: "Cost of the visit", tone: "warn", amount: result.callback_cost, title: `${result.callbacks} visits are marked as callbacks`, body: `Their labor and materials total ${usd(result.callback_cost)}.${result.callback_unknown ? ` ${result.callback_unknown} visits have no marking either way.` : ""}`, next: "Look for repeat reasons by service and customer." });
+    if (result.unexplained_minutes > 0) out.push({ id: "idle", tone: "warn", explain: "is the pay for hours with no visit or driving recorded.", column: "Unexplained cost",amount: result.unexplained_cost, go: "labor", title: `${hrs(result.unexplained_minutes)} paid hours have no visit behind them`, body: `At loaded pay rates that is ${usd(result.unexplained_cost)}.`, next: "Ask what this time usually is before treating it as waste." });
+    if (off.length) out.push({ id: "books", go: "books", tone: "warn", explain: "is the total gap between your books and this data.", column: "Difference",amount: sum(off.map(r => Math.abs(r.difference))), title: `${off.length} monthly totals do not match the books`, body: off.map(r => `${r.month} ${r.account}: ${usd(Math.abs(r.difference))} ${r.difference < 0 ? "less" : "more"} than the books`).join("; ") + ".", next: "Find the cause with the bookkeeper before relying on that month." });
+    if (missing) out.push({ id: "missing", tone: "", go: "customers", explain: "These accounts are missing visit minutes or a pay rate, so they have no after-driving figure.", column: "Level 2", title: `${missing} accounts cannot be fully calculated`, body: "A visit is missing minutes or a technician has no pay rate.", next: "Fill the gaps in the source system and import again." });
     return out.sort((a, b) => (b.amount ?? -1) - (a.amount ?? -1));
   }
-  function toCheck() {
+  const meaning = f => (f.amount === undefined ? esc(f.explain) : `<mark>${usd(f.amount)}</mark> ${esc(f.explain)}`);
+  function toCheck(button = true) {
     const items = findingList().slice(0, 3);
     if (!items.length) return "";
     return `<div class="card"><h2>${items.length === 1 ? "1 thing" : items.length + " things"} to check this week</h2><div class="muted">Largest dollar amount first. These are things to look into, not proven savings.</div>
-      <ol class="checks">${items.map(f => `<li><div><b>${esc(f.title)}</b><div class="muted">${esc(f.next)}</div></div><span>${f.amount === undefined ? "" : usd(f.amount)}</span><button class="btn quiet" data-go="${f.go || "findings"}">Look</button></li>`).join("")}</ol></div>`;
+      <ol class="checks">${items.map(f => `<li><div class="check"><div><b>${esc(f.title)}</b><div>${meaning(f)}</div><div class="muted">Next: ${esc(f.next)}</div></div>${button ? `<button class="btn quiet" data-look="${f.id}">Show me</button>` : ""}</div></li>`).join("")}</ol></div>`;
+  }
+  function callout() {
+    const f = focus && findingList().find(x => x.id === focus);
+    if (!f || f.go !== view || open) return "";
+    return `<div class="card callout"><b>${esc(f.title)}</b><div>${meaning(f)}</div><div class="muted">${f.amount === undefined ? `Look for "Not calculable" in the highlighted ${f.column} column.` : `The highlighted ${f.column} column adds up to that figure, shown in the Total row.`} Next: ${esc(f.next)}</div>
+      <button class="btn quiet" data-view="overview">Back to overview</button></div>`;
+  }
+  const hl = id => (focus === id ? ' class="hl"' : "");
+  function books() {
+    const off = result.reconciliation.filter(r => !r.within_1pct);
+    return header("Books check", "Months where your books and this data differ by more than 1%.") + `<div class="card scroll"><table><thead><tr><th>Month</th><th>What</th><th>Your books</th><th>From this data</th><th${hl("books")}>Difference</th></tr></thead><tbody>
+      ${off.map(r => `<tr><td>${r.month}</td><td>${esc(r.account)}</td><td>${usd(r.books)}</td><td>${usd(r.calculated)}</td><td${hl("books")}>${usd(Math.abs(r.difference))} ${r.difference < 0 ? "less" : "more"}</td></tr>`).join("") || `<tr><td colspan="5">Everything matches within 1%.</td></tr>`}</tbody>
+      ${off.length ? `<tfoot><tr><td>Total</td><td></td><td></td><td></td><td${hl("books")}>${usd(sum(off.map(r => Math.abs(r.difference))))}</td></tr></tfoot>` : ""}</table></div>`;
   }
   function findings() {
     const items = findingList();
     return header("Findings", "Fixed rules on your data. No estimates from outside sources.") + (items.length ? items.map(f => `
       <div class="card finding ${f.tone}"><div class="head"><h2>${esc(f.title)}</h2><label class="row muted">Status <select data-status="${f.id}" id="st-${f.id}">${["New", "Reviewed", "Investigating", "Resolved", "Dismissed"].map(s => `<option ${(store.status[f.id] || "New") === s ? "selected" : ""}>${s}</option>`).join("")}</select></label></div>
-      <p>${esc(f.body)}</p><p class="muted">Next: ${esc(f.next)} Period ${start} to ${end}.</p>${f.go ? `<button class="btn quiet" data-go="${f.go}">Show the rows</button>` : ""}</div>`).join("") : `<div class="card">Nothing important stands out in this period.</div>`);
+      <p>${esc(f.body)}</p><p class="muted">Next: ${esc(f.next)} Period ${start} to ${end}.</p><button class="btn quiet" data-look="${f.id}" ${f.go ? "" : "hidden"}>Show me</button></div>`).join("") : `<div class="card">Nothing important stands out in this period.</div>`);
   }
 
   function batch() {
     const out = { tables: {}, good: 0, bad: 0, rows: 0, dup: null, empty: false, replaced: false };
     for (const p of pending) {
-      const rows = canonical(p.table, p.csv, p.map), check = RM.parse({ [p.table]: rows }), good = (check.data[p.table] || []).length;
+      const { rows, good, list } = problems(p);
       if (out.tables[p.table]) out.dup = p.table;
       out.tables[p.table] = rows; out.good += good; out.rows += rows.length;
-      out.bad += check.issues.filter(i => i[0] === p.table).length;
+      out.bad += list.length;
       if (!good) out.empty = true;
       if ((store.tables?.[p.table] || []).length) out.replaced = true;
     }
@@ -633,16 +830,18 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   function importView() {
     const have = Object.keys(FIELDS).map(t => `<tr><td>${LABEL[t]}</td><td>${(store.tables?.[t] || []).length} rows</td></tr>`).join("");
     const cards = pending.map((p, n) => {
-      const rows = canonical(p.table, p.csv, p.map), check = RM.parse({ [p.table]: rows });
-      const bad = check.issues.filter(i => i[0] === p.table), good = (check.data[p.table] || []).length, old = (store.tables?.[p.table] || []).length;
-      const unmatched = Object.keys(FIELDS[p.table]).filter(f => !(p.map[f] >= 0));
+      const { rows, good, list: bad } = problems(p), old = (store.tables?.[p.table] || []).length;
+      const undated = rows.filter(r => r.no_service).length, noBurden = p.table === "labor_rates" && !(p.map.burden_pct >= 0);
+      const unmatched = Object.keys(FIELDS[p.table]).filter(f => !(p.map[f] >= 0) && f !== "burden_pct" && !(p.table === "invoices" && f.startsWith("service_")));
       return `<div class="card"><h2>${esc(p.file)}</h2>
         <div class="row"><label>This file holds <select data-pt="${n}" id="pt${n}">${Object.keys(FIELDS).map(t => `<option value="${t}" ${t === p.table ? "selected" : ""}>${LABEL[t]}</option>`).join("")}</select></label></div>
         <div class="row" style="margin-top:8px">${Object.keys(FIELDS[p.table]).map(f => `<label class="muted">${f.replace(/_/g, " ")}<br><select data-pm="${n}|${f}" id="pm${n}${f}"><option value="-1">Not in file</option>${p.csv.headers.map((h, i) => `<option value="${i}" ${p.map[f] === i ? "selected" : ""}>${esc(h)}</option>`).join("")}</select></label>`).join("")}</div>
         <div class="scroll"><table><thead><tr>${Object.keys(FIELDS[p.table]).map(f => `<th>${f.replace(/_/g, " ")}</th>`).join("")}</tr></thead><tbody>${rows.slice(0, 3).map(r => `<tr>${Object.keys(FIELDS[p.table]).map(f => `<td>${esc(r[f])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
         ${unmatched.length ? `<p class="banner">No column matched for ${unmatched.map(f => f.replace(/_/g, " ")).join(", ")}. Pick them above if the file has them.</p>` : ""}
         <p><b>${good} of ${rows.length} rows will be imported.</b> ${bad.length} problem${bad.length === 1 ? "" : "s"}. ${old ? `This replaces the ${old} rows already imported.` : ""}</p>
-        ${bad.length ? `<p class="muted">${bad.slice(0, 5).map(b => esc(`${b[1]} ${b[2]}`)).join("; ")}</p><button class="btn quiet" data-errors="${n}">Export problem list</button>` : ""}
+        ${undated ? `<p class="muted">${undated} invoice${undated === 1 ? " has" : "s have"} no service dates, so ${undated === 1 ? "it counts" : "they count"} on the invoice date.</p>` : ""}
+        ${noBurden ? `<p class="muted">No burden column, so pay cost leaves out taxes and benefits (0%).</p>` : ""}
+        ${bad.length ? `<p class="muted">${bad.slice(0, 5).map(b => esc(`${b[2]}: ${b[1]}`)).join("; ")}</p><button class="btn quiet" data-errors="${n}">Export problem list</button>` : ""}
         <div class="row" style="margin-top:8px"><button class="btn" data-confirm="${n}" ${good ? "" : "disabled"}>Confirm import</button><button class="btn quiet" data-cancel="${n}">Cancel</button></div></div>`;
     }).join("");
     const demo = store.mode === "demo";
@@ -654,7 +853,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     }
     return header("Import data", CLOUD ? "Files are read in your browser. The rows you confirm are saved to your company's account." : "CSV files are read in this browser and are not uploaded.", false) + `
       <div class="card">${demo && CLOUD ? `<p>You are looking at made-up demo data.</p><button class="btn" id="${CLOUD.signedIn() ? "mine" : "tosignin"}">${CLOUD.signedIn() ? "Back to my company" : "Sign in to import your own files"}</button>` : demo ? `<p>You are looking at made-up demo data. Start an empty company to import your own files, so the two never mix.</p><button class="btn" id="empty">Start an empty company</button>`
-        : `<div class="row"><label>Company name <input id="company" value="${esc(store.company)}" ${CLOUD ? "readonly" : ""}></label></div><p><label>Choose CSV files <input type="file" id="files" accept=".csv,text/csv" multiple></label></p><div class="row"><button class="btn quiet" id="demoBack">Go back to demo data</button></div>`}</div>
+        : `<div class="row"><label>Company name <input id="company" value="${esc(store.company)}" ${CLOUD ? "readonly" : ""}></label></div><p><label>Choose CSV or Excel files <input type="file" id="files" accept=".csv,.xlsx,text/csv" multiple></label></p><p class="muted">Dates like 3/5/2026 are read as month first (March 5).</p><div class="row"><button class="btn quiet" id="demoBack">Go back to demo data</button></div>`}</div>
       ${all}${cards}
       <div class="two"><div class="card"><h2>What is loaded</h2><table><tbody>${have}</tbody></table></div>
       <div class="card"><h2>Import history</h2>${store.history.length ? `<table><tbody>${store.history.map(h => `<tr><td>${esc(h.file)}</td><td>${LABEL[h.table]}</td><td>${h.rows} rows</td></tr>`).join("")}</tbody></table><button class="btn quiet" id="undo">Undo last import</button>` : `<p class="muted">No imports yet.</p>`}
@@ -664,7 +863,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   function exportRows(kind, extra) {
     const d = v => (v === null ? "not calculable" : (v / 100).toFixed(2));
     if (kind === "customers") return [["customer", "revenue", "level_1", "level_2", "level_3", "removable_low", "removable_high"], ...filtered().map(c => [c.name, d(c.revenue), d(c.l1), d(c.l2), d(c.l3), d(c.removable_low), d(c.removable_high)])];
-    if (kind === "callbacks") return [["customer", "date", "service", "route", "technician", "labor_and_materials"], ...callbackVisits().map(v => [names().get(v.customer_id) || v.customer_id, v.date, v.service, v.route, v.tech_id, d(visitCost(v))])];
+    if (kind === "callbacks") return [["customer", "date", "service", "route", "technician", "visit_cost"], ...callbackVisits().map(v => [names().get(v.customer_id) || v.customer_id, v.date, v.service, v.route, v.tech_id, d(visitCost(v))])];
     if (kind === "services") return [["service", "visits", "accounts", "revenue", "level_1"], ...serviceRows().map(r => [r.name, r.visits, r.accounts, d(r.revenue), d(r.l1)])];
     if (kind === "routes") return [["route", "stops", "vehicle", "revenue", "level_2"], ...routeRows().map(r => [r.name, r.stops, d(r.vehicle), d(r.revenue), d(r.l2)])];
     if (kind === "labor") return [["technician", "paid_minutes", "visit_minutes", "unexplained_minutes", "unexplained_cost"], ...Object.entries(result.techs).map(([n, t]) => [n, t.paid, t.visit, t.idle, d(t.idleCost)])];
@@ -694,7 +893,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     window.scrollTo(0, 0);
   }
 
-  const VIEWS = { overview: "Overview", customers: "Customers", services: "Services", routes: "Routes", labor: "Labor", findings: "Findings", import: "Import data" };
+  const VIEWS = { overview: "Overview", customers: "Customers", services: "Services", routes: "Routes", labor: "Labor", findings: "Findings", summary: "Summary", import: "Import data" };
   const demoStore = () => ({ mode: "demo", company: "Demo Pest Co (made up)", tables: demoTables(), history: [], status: {} });
   async function loadCompany() {
     const rows = await CLOUD.imports(org.id);
@@ -707,6 +906,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   async function enter() {
     if (!CLOUD.signedIn()) { gate = "signin"; return; }
     org = await CLOUD.company();
+    if (!org && await CLOUD.acceptInvite()) org = await CLOUD.company();
     if (!org) { gate = "company"; return; }
     gate = null; view = "overview"; pending = []; await loadCompany();
   }
@@ -726,19 +926,26 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     if (gate === "company") return `<div class="card gate"><h1>Name your company</h1><p class="muted">Signed in as ${esc(CLOUD.email())}.</p>${err}
       <form data-form="company"><label>Company name<input name="name" required maxlength="100" autocomplete="organization"></label><button class="btn">Create company</button></form>
       <button class="btn quiet" id="signout">Sign out</button></div>`;
+    if (gate === "forgot") return `<div class="card gate"><h1>Reset password</h1>${err}<form data-form="forgot"><label>Email<input name="email" type="email" required autocomplete="email"></label><button class="btn">Send reset link</button></form><button class="btn quiet" id="tosignin">Back to sign in</button></div>`;
+    if (gate === "newpassword") return `<div class="card gate"><h1>Choose a new password</h1>${err}<form data-form="newpassword"><label>New password<input name="password" type="password" required minlength="8" autocomplete="new-password"></label><button class="btn">Save password</button></form></div>`;
     const up = gate === "signup";
     return `<div class="card gate"><h1>RouteMargin</h1><p class="muted">${up ? "Create an account" : "Sign in"} to keep your company's data.</p>${err}
       <form data-form="${gate}"><label>Email<input name="email" type="email" required autocomplete="email"></label>
       <label>Password<input name="password" type="password" required minlength="8" autocomplete="${up ? "new-password" : "current-password"}"></label>
       <button class="btn">${up ? "Create account" : "Sign in"}</button></form>
-      <div class="row"><button class="btn quiet" id="swap">${up ? "I already have an account" : "Create an account"}</button><button class="btn quiet" id="peek">Look at the demo</button></div>
+      <div class="row"><button class="btn quiet" id="swap">${up ? "I already have an account" : "Create an account"}</button><button class="btn quiet" id="peek">Look at the demo</button>${up ? "" : `<button class="btn quiet" id="forgot">Forgot password?</button>`}</div>
       <p class="muted">Test version. Use made-up data only.</p></div>`;
   }
 
+  function teamView() {
+    const owner = team.some(m => m.is_me && m.is_owner);
+    return header("Team", "Everyone here can see and import this company's data.", false) + `<div class="card"><table><tbody>${team.map(m => `<tr><td>${esc(m.email)}${m.is_me ? " (you)" : ""}</td><td>${m.pending ? "Invited, not joined yet" : m.is_owner ? "Owner" : "Member"}</td><td>${owner && !m.is_me ? `<button class="btn quiet" ${m.pending ? `data-uninvite="${esc(m.email)}"` : `data-remove="${esc(m.member_id)}"`}>${m.pending ? "Cancel invite" : "Remove"}</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      ${owner ? `<div class="card"><h2>Invite someone</h2><p class="muted">No email is sent from here. Tell them to choose Create an account using this exact address.</p><form data-form="invite" class="row"><input name="email" type="email" required placeholder="bookkeeper@example.com" aria-label="Email"><button class="btn">Invite</button></form></div>` : ""}`;
+  }
   function render() {
     document.querySelector(".app").classList.toggle("gated", !!gate);
     if (gate) { $("#nav").innerHTML = ""; $("#main").innerHTML = (message ? `<div class="banner" role="status">${esc(message)}</div>` : "") + gateView(); return; }
-    $("#nav").innerHTML = `<div class="brand">RouteMargin</div>` + Object.entries(VIEWS).map(([k, n]) => `<button data-view="${k}" ${k === view ? 'aria-current="page"' : ""}>${n}</button>`).join("") + (CLOUD ? (CLOUD.signedIn() ? `<button id="signout">Sign out</button>` : `<button id="tosignin">Sign in</button>`) : "");
+    $("#nav").innerHTML = `<div class="brand">RouteMargin</div>` + Object.entries(VIEWS).map(([k, n]) => `<button data-view="${k}" ${k === view ? 'aria-current="page"' : ""}>${n}</button>`).join("") + (CLOUD ? (CLOUD.signedIn() ? `${store.mode === "own" ? `<button id="teamnav" ${view === "team" ? 'aria-current="page"' : ""}>Team</button>` : ""}<button id="signout">Sign out</button>` : `<button id="tosignin">Sign in</button>`) : "");
     const banner = CLOUD ? (store.mode === "demo" ? `<div class="banner">DEMO DATA. This company and every name in it are made up.</div>` : `<div class="banner">Test version. Use made-up data only, not real customer records.</div>`)
       : store.mode === "demo" ? `<div class="banner">DEMO DATA. This company and every name in it are made up. Preview build: no accounts or shared database yet.</div>`
       : `<div class="banner">Preview build. Data is kept only in this browser. Do not load real customer records yet.</div>`;
@@ -746,8 +953,11 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     let body;
     if (view === "import") body = importView();
     else if (!result || !Object.keys(result.customers).length) body = header("Nothing to show yet", "Import customers, visits, invoices and pay rates, or go back to the demo.", !!start) + `<div class="row"><button class="btn" data-view="import">Import data</button></div>`;
-    else body = { overview, customers: () => (open ? detail() : customers()), services, routes, labor, findings, callbacks }[view]();
-    $("#main").innerHTML = banner + note + body;
+    else body = { overview, customers: () => (open ? detail() : customers()), services, routes, labor, findings, callbacks, books, summary, team: teamView }[view]();
+    const whatNote = changed() ? `<div class="banner">What-if figures: ${WHAT.filter(([k]) => what[k] !== 100).map(([k, n]) => `${n} ${what[k]}%`).join(", ")}.</div>` : "";
+    $("#main").innerHTML = banner + note + whatNote + callout() + body;
+    const th = [...document.querySelectorAll("#main th.hl")].pop(), box = th && th.closest(".scroll"); // bring the highlighted column into view on small screens
+    if (box) box.scrollLeft += Math.max(0, th.getBoundingClientRect().right - box.getBoundingClientRect().right + 16);
   }
 
   document.addEventListener("click", e => {
@@ -760,6 +970,10 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       if (t.id === "peek" || (t.id === "demoBack")) { gate = null; store = demoStore(); pending = []; view = "overview"; open = null; refresh(true); return render(); }
       if (t.id === "tosignin") { gate = "signin"; return render(); }
       if (t.id === "mine") return guard(enter);
+      if (t.id === "forgot") { gate = "forgot"; gateError = ""; return render(); }
+      if (t.id === "teamnav") return guard(async () => { team = await CLOUD.team(); view = "team"; open = null; focus = null; });
+      if (t.dataset.remove) { if (t.textContent !== "Yes, remove") { t.textContent = "Yes, remove"; return; } return guard(async () => { await CLOUD.removeMember(t.dataset.remove); team = await CLOUD.team(); }); }
+      if (t.dataset.uninvite) return guard(async () => { await CLOUD.cancelInvite(t.dataset.uninvite); team = await CLOUD.team(); });
       if (t.id === "signout") return guard(async () => { await CLOUD.signOut(); org = null; pending = []; store = demoStore(); refresh(true); gate = "signin"; });
       if (t.dataset.confirm) return guard(async () => {
         const n = +t.dataset.confirm, p = pending[n], rows = canonical(p.table, p.csv, p.map);
@@ -773,12 +987,16 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       });
       if (t.id === "undo") return guard(async () => { const h = store.history[0]; await CLOUD.remove(h.id); await loadCompany(); message = `Removed the import of ${h.file}.`; });
     }
-    if (t.dataset.view) { view = t.dataset.view; open = null; }
+    if (t.dataset.view) { view = t.dataset.view; open = null; focus = null; if (t.closest("nav")) { filter = "all"; query = ""; } }
     else if (t.dataset.id) { view = "customers"; open = t.dataset.id; window.scrollTo(0, 0); }
     else if (t.dataset.sort) { sortDir = sortKey === t.dataset.sort ? -sortDir : 1; sortKey = t.dataset.sort; }
     else if (t.dataset.export) return exportCSV(t.dataset.export);
-    else if (t.dataset.go) { if (["labor", "findings", "callbacks"].includes(t.dataset.go)) { view = t.dataset.go; open = null; window.scrollTo(0, 0); } else { view = "customers"; filter = t.dataset.go; open = null; } }
-    else if (t.dataset.errors) { const p = pending[+t.dataset.errors]; return exportCSV("problems", RM.parse({ [p.table]: canonical(p.table, p.csv, p.map) }).issues.filter(i => i[0] === p.table)); }
+    else if (t.dataset.look) {
+      const f = findingList().find(x => x.id === t.dataset.look);
+      focus = f.id; view = f.go; open = null; query = ""; window.scrollTo(0, 0);
+      if (view === "customers") filter = f.id === "losing" ? "losing" : "incomplete";
+    }
+    else if (t.dataset.errors) return exportCSV("problems", problems(pending[+t.dataset.errors]).list);
     else if (t.dataset.cancel) pending.splice(+t.dataset.cancel, 1);
     else if (t.dataset.confirm) {
       const p = pending.splice(+t.dataset.confirm, 1)[0], rows = canonical(p.table, p.csv, p.map);
@@ -792,6 +1010,8 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       Object.assign(store.tables, b.tables); pending = []; save(); refresh(true); message = `Imported ${b.meta.file}. Undo removes them together.`;
     }
     else if (t.id === "back") open = null;
+    else if (t.id === "print") return window.print();
+    else if (t.id === "resetWhat") { what = { burden: 100, drive: 100, overhead: 100 }; refresh(false); }
     else if (t.id === "empty") { store = { mode: "own", company: "My company", tables: {}, history: [], status: {} }; pending = []; start = end = ""; save(); refresh(true); }
     else if (t.id === "demoBack") {
       if (store.history.length && t.textContent !== "Delete my imports and show demo") { t.textContent = "Delete my imports and show demo"; return; }
@@ -805,7 +1025,10 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     e.preventDefault();
     const kind = e.target.dataset.form, f = new FormData(e.target);
     guard(async () => {
-      if (kind === "company") await CLOUD.createCompany(f.get("name"));
+      if (kind === "invite") { await CLOUD.invite(f.get("email")); team = await CLOUD.team(); message = `${f.get("email")} can now join by creating an account with that address.`; return; }
+      if (kind === "forgot") { await CLOUD.recover(f.get("email")); gate = "signin"; message = "If that address has an account, a reset link is on its way."; return; }
+      if (kind === "newpassword") await CLOUD.setPassword(f.get("password"));
+      else if (kind === "company") await CLOUD.createCompany(f.get("name"));
       else if (kind === "signin") await CLOUD.signIn(f.get("email"), f.get("password"));
       else if (!(await CLOUD.signUp(f.get("email"), f.get("password")))) { gate = "signin"; message = "Check your email for a confirmation link, then sign in here."; return; }
       await enter();
@@ -821,16 +1044,26 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       if (!a || !b || a > b) return;
       start = a; end = b; refresh(false);
     }
-    else if (t.id === "filter") filter = t.value;
+    else if (t.id === "filter") { filter = t.value; focus = null; }
     else if (t.id === "company") { store.company = t.value; save(); return; }
     else if (t.dataset.status) { store.status[t.dataset.status] = t.value; save(); return; }
+    else if (t.dataset.what) { const n = Math.round(Number(t.value)); what[t.dataset.what] = n >= 1 && n <= 300 ? n : 100; refresh(false); }
     else if (t.id === "files") {
+      const add = (file, name, headers, rows) => {
+        if (!rows.length) { message = `${file} has no data rows.`; return; }
+        const table = guessTable(name, headers);
+        pending.push({ file, csv: { headers, rows }, table, map: guessMap(table, headers) });
+      };
       for (const f of t.files) {
-        if (f.size > 3e6) { message = `${f.name} is over 3 MB, too large for this preview.`; continue; }
-        const csv = readCSV(await f.text());
-        if (!csv.rows.length) { message = `${f.name} has no data rows.`; continue; }
-        const table = guessTable(f.name, csv.headers);
-        pending.push({ file: f.name, csv, table, map: guessMap(table, csv.headers) });
+        if (f.size > 10e6) { message = `${f.name} is over 10 MB, too large for this version.`; continue; }
+        try {
+          if (/\.xlsx$/i.test(f.name)) {
+            const sheets = await RMFiles.readXLSX(await f.arrayBuffer());
+            if (!sheets.length) message = `${f.name} has no data rows.`;
+            for (const sh of sheets) add(sheets.length > 1 ? `${f.name}: ${sh.name}` : f.name, sheets.length > 1 ? sh.name : f.name.replace(/\.xlsx$/i, ""), sh.rows[0].map(h => h.trim()), sh.rows.slice(1));
+          } else if (/\.xls$/i.test(f.name)) message = `${f.name} is an old Excel format. Save it as .xlsx or CSV first.`;
+          else { const csv = readCSV(await f.text()); add(f.name, f.name, csv.headers, csv.rows); }
+        } catch (err) { message = `Could not read ${f.name}. ${err.message}`; }
       }
     }
     else if (t.dataset.pt !== undefined) { const p = pending[+t.dataset.pt]; p.table = t.value; p.map = guessMap(p.table, p.csv.headers); }
@@ -840,7 +1073,14 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   });
 
   if (store.mode === "demo" || !store.tables) store.tables = store.mode === "demo" ? demoTables() : {};
-  if (CLOUD) { store = demoStore(); refresh(true); gate = "signin"; render(); if (CLOUD.signedIn()) guard(enter); }
+  if (CLOUD) {
+    store = demoStore(); refresh(true); gate = "signin";
+    const link = CLOUD.fromLink(); // arriving from a confirmation or reset email
+    if (link.error) gateError = link.error;
+    render();
+    if (link.type === "recovery") { gate = "newpassword"; render(); }
+    else if (CLOUD.signedIn()) guard(enter);
+  }
   else { refresh(true); render(); }
 })();
 </script>
