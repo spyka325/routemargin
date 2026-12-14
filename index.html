@@ -166,7 +166,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,tr:focus-visible{o
     const lo = inv.service_start > start ? inv.service_start : start;
     const hi = inv.service_end < end ? inv.service_end : end;
     if (hi < lo) return 0;
-    return div(inv.amount * (dayNumber(hi) - dayNumber(lo) + 1), dayNumber(inv.service_end) - dayNumber(inv.service_start) + 1);
+    const s = dayNumber(inv.service_start), window = dayNumber(inv.service_end) - s + 1;
+    // running totals, so back-to-back periods add up to the invoice to the cent
+    return div(inv.amount * (dayNumber(hi) - s + 1), window) - div(inv.amount * (dayNumber(lo) - s), window);
   }
 
   function group(rows, key) {
@@ -409,8 +411,9 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     const nonEmpty = rows.filter(r => r.some(v => v !== ""));
     return { headers: (nonEmpty[0] || []).map(h => h.trim()), rows: nonEmpty.slice(1) };
   }
+  const plain = h => h.toLowerCase().replace(/[\s_.-]+/g, " ").trim();
   const guessMap = (table, headers) => Object.fromEntries(Object.entries(FIELDS[table]).map(([f, names]) =>
-    [f, headers.findIndex(h => [f.replace(/_/g, " "), ...names].includes(h.toLowerCase()))]));
+    [f, headers.findIndex(h => [f, ...names].map(plain).includes(plain(h)))]));
   function guessTable(file, headers) {
     const byName = { pay_rates: "labor_rates", timeclock: "timesheets", ledger: "books" };
     const stem = file.toLowerCase().replace(/\.csv$/, "");
@@ -582,11 +585,20 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
       <div class="muted">${result.undetermined_days} technician days could not be compared because minutes or rates are missing.</div>`;
   }
 
+  const callbackVisits = () => result.visits.filter(v => v.callback === "Y").sort((a, b) => a.date.localeCompare(b.date));
+  function callbacks() {
+    const rows = callbackVisits(), who = names();
+    return header("Callback visits", "Every visit marked as a callback in this period. Select a row to open the customer.") + `
+      <div class="row"><button class="btn quiet" data-view="findings">Back to findings</button><button class="btn quiet" data-export="callbacks">Export CSV</button></div>
+      <div class="card scroll"><table><thead><tr><th>Customer</th><th>Date</th><th>Service</th><th>Route</th><th>Technician</th><th>Labor and materials</th></tr></thead><tbody>
+      ${rows.map(v => `<tr data-id="${esc(v.customer_id)}" tabindex="0"><td>${esc(who.get(v.customer_id) || v.customer_id)}</td><td>${v.date}</td><td>${esc(v.service)}</td><td>${esc(v.route)}</td><td>${esc(v.tech_id)}</td><td>${usd(visitCost(v))}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  const visitCost = v => (v.onsite === null || v.drive === null ? null : v.onsite + v.drive + v.materials);
   function findingList() {
     const l = list(), losing = l.filter(c => c.l2 !== null && c.l2 < 0), keep = losing.filter(c => c.revenue > c.removable_high);
     const missing = l.filter(c => c.l2 === null).length, off = result.reconciliation.filter(r => !r.within_1pct), out = [];
     if (losing.length) out.push({ id: "losing", tone: "warn", go: "losing", amount: -sum(losing.map(c => c.l2)), title: `Check price and routing on ${losing.length} account${losing.length === 1 ? "" : "s"}`, body: `Once driving is counted they are ${usd(-sum(losing.map(c => c.l2)))} below zero in total. For ${keep.length === losing.length ? "all" : keep.length} of them, revenue is still above the most you could save by dropping them.`, next: "Check recorded drive times, then price and route placement. Do not drop accounts from this figure alone." });
-    if (result.callbacks) out.push({ id: "callbacks", tone: "warn", amount: result.callback_cost, title: `${result.callbacks} visits are marked as callbacks`, body: `Their labor and materials total ${usd(result.callback_cost)}.${result.callback_unknown ? ` ${result.callback_unknown} visits have no marking either way.` : ""}`, next: "Look for repeat reasons by service and customer." });
+    if (result.callbacks) out.push({ id: "callbacks", go: "callbacks", tone: "warn", amount: result.callback_cost, title: `${result.callbacks} visits are marked as callbacks`, body: `Their labor and materials total ${usd(result.callback_cost)}.${result.callback_unknown ? ` ${result.callback_unknown} visits have no marking either way.` : ""}`, next: "Look for repeat reasons by service and customer." });
     if (result.unexplained_minutes > 0) out.push({ id: "idle", tone: "warn", amount: result.unexplained_cost, go: "labor", title: `${hrs(result.unexplained_minutes)} paid hours have no visit behind them`, body: `At loaded pay rates that is ${usd(result.unexplained_cost)}.`, next: "Ask what this time usually is before treating it as waste." });
     if (off.length) out.push({ id: "books", tone: "warn", amount: sum(off.map(r => Math.abs(r.difference))), title: `${off.length} monthly totals do not match the books`, body: off.map(r => `${r.month} ${r.account}: ${usd(r.difference)} against books`).join("; ") + ".", next: "Find the cause with the bookkeeper before relying on that month." });
     if (missing) out.push({ id: "missing", tone: "", go: "incomplete", title: `${missing} accounts cannot be fully calculated`, body: "A visit is missing minutes or a technician has no pay rate.", next: "Fill the gaps in the source system and import again." });
@@ -623,11 +635,13 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     const cards = pending.map((p, n) => {
       const rows = canonical(p.table, p.csv, p.map), check = RM.parse({ [p.table]: rows });
       const bad = check.issues.filter(i => i[0] === p.table), good = (check.data[p.table] || []).length, old = (store.tables?.[p.table] || []).length;
+      const unmatched = Object.keys(FIELDS[p.table]).filter(f => !(p.map[f] >= 0));
       return `<div class="card"><h2>${esc(p.file)}</h2>
         <div class="row"><label>This file holds <select data-pt="${n}" id="pt${n}">${Object.keys(FIELDS).map(t => `<option value="${t}" ${t === p.table ? "selected" : ""}>${LABEL[t]}</option>`).join("")}</select></label></div>
         <div class="row" style="margin-top:8px">${Object.keys(FIELDS[p.table]).map(f => `<label class="muted">${f.replace(/_/g, " ")}<br><select data-pm="${n}|${f}" id="pm${n}${f}"><option value="-1">Not in file</option>${p.csv.headers.map((h, i) => `<option value="${i}" ${p.map[f] === i ? "selected" : ""}>${esc(h)}</option>`).join("")}</select></label>`).join("")}</div>
         <div class="scroll"><table><thead><tr>${Object.keys(FIELDS[p.table]).map(f => `<th>${f.replace(/_/g, " ")}</th>`).join("")}</tr></thead><tbody>${rows.slice(0, 3).map(r => `<tr>${Object.keys(FIELDS[p.table]).map(f => `<td>${esc(r[f])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-        <p><b>${good} of ${rows.length} rows will be imported.</b> ${bad.length} problems. ${old ? `This replaces the ${old} rows already imported.` : ""}</p>
+        ${unmatched.length ? `<p class="banner">No column matched for ${unmatched.map(f => f.replace(/_/g, " ")).join(", ")}. Pick them above if the file has them.</p>` : ""}
+        <p><b>${good} of ${rows.length} rows will be imported.</b> ${bad.length} problem${bad.length === 1 ? "" : "s"}. ${old ? `This replaces the ${old} rows already imported.` : ""}</p>
         ${bad.length ? `<p class="muted">${bad.slice(0, 5).map(b => esc(`${b[1]} ${b[2]}`)).join("; ")}</p><button class="btn quiet" data-errors="${n}">Export problem list</button>` : ""}
         <div class="row" style="margin-top:8px"><button class="btn" data-confirm="${n}" ${good ? "" : "disabled"}>Confirm import</button><button class="btn quiet" data-cancel="${n}">Cancel</button></div></div>`;
     }).join("");
@@ -650,6 +664,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
   function exportRows(kind, extra) {
     const d = v => (v === null ? "not calculable" : (v / 100).toFixed(2));
     if (kind === "customers") return [["customer", "revenue", "level_1", "level_2", "level_3", "removable_low", "removable_high"], ...filtered().map(c => [c.name, d(c.revenue), d(c.l1), d(c.l2), d(c.l3), d(c.removable_low), d(c.removable_high)])];
+    if (kind === "callbacks") return [["customer", "date", "service", "route", "technician", "labor_and_materials"], ...callbackVisits().map(v => [names().get(v.customer_id) || v.customer_id, v.date, v.service, v.route, v.tech_id, d(visitCost(v))])];
     if (kind === "services") return [["service", "visits", "accounts", "revenue", "level_1"], ...serviceRows().map(r => [r.name, r.visits, r.accounts, d(r.revenue), d(r.l1)])];
     if (kind === "routes") return [["route", "stops", "vehicle", "revenue", "level_2"], ...routeRows().map(r => [r.name, r.stops, d(r.vehicle), d(r.revenue), d(r.l2)])];
     if (kind === "labor") return [["technician", "paid_minutes", "visit_minutes", "unexplained_minutes", "unexplained_cost"], ...Object.entries(result.techs).map(([n, t]) => [n, t.paid, t.visit, t.idle, d(t.idleCost)])];
@@ -662,6 +677,14 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     let dl = null;
     try { dl = window.claude ? await window.claude.use("downloads") : null; } catch (e) {}
     if (dl) { try { await dl.save({ filename: `routemargin-${kind}.csv`, data: text }); return; } catch (e) {} }
+    else if (!window.claude) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+      a.download = `routemargin-${kind}.csv`;
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return;
+    }
     const box = document.createElement("div");
     box.className = "card";
     box.innerHTML = `<h3>Copy this CSV</h3><textarea rows="8" style="width:100%" id="csvbox" readonly></textarea><button class="btn quiet" id="closebox">Close</button>`;
@@ -723,7 +746,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     let body;
     if (view === "import") body = importView();
     else if (!result || !Object.keys(result.customers).length) body = header("Nothing to show yet", "Import customers, visits, invoices and pay rates, or go back to the demo.", !!start) + `<div class="row"><button class="btn" data-view="import">Import data</button></div>`;
-    else body = { overview, customers: () => (open ? detail() : customers()), services, routes, labor, findings }[view]();
+    else body = { overview, customers: () => (open ? detail() : customers()), services, routes, labor, findings, callbacks }[view]();
     $("#main").innerHTML = banner + note + body;
   }
 
@@ -754,7 +777,7 @@ if (typeof RM_CONFIG !== "undefined") window.RMCloud = (function () {
     else if (t.dataset.id) { view = "customers"; open = t.dataset.id; window.scrollTo(0, 0); }
     else if (t.dataset.sort) { sortDir = sortKey === t.dataset.sort ? -sortDir : 1; sortKey = t.dataset.sort; }
     else if (t.dataset.export) return exportCSV(t.dataset.export);
-    else if (t.dataset.go) { if (t.dataset.go === "labor" || t.dataset.go === "findings") view = t.dataset.go; else { view = "customers"; filter = t.dataset.go; open = null; } }
+    else if (t.dataset.go) { if (["labor", "findings", "callbacks"].includes(t.dataset.go)) { view = t.dataset.go; open = null; window.scrollTo(0, 0); } else { view = "customers"; filter = t.dataset.go; open = null; } }
     else if (t.dataset.errors) { const p = pending[+t.dataset.errors]; return exportCSV("problems", RM.parse({ [p.table]: canonical(p.table, p.csv, p.map) }).issues.filter(i => i[0] === p.table)); }
     else if (t.dataset.cancel) pending.splice(+t.dataset.cancel, 1);
     else if (t.dataset.confirm) {
